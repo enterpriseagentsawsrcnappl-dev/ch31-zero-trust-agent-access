@@ -1,4 +1,4 @@
-"""PRD-CH31 acceptance criteria that can run offline, named after the criterion."""
+"""Acceptance criteria that can run offline, named after the criterion."""
 
 import pytest
 

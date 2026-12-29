@@ -8,7 +8,7 @@ function is bound to this request's identity assertion and device, and it goes t
 so the agent never sees the signing key, the policy engine or the store. Each tool call gets its
 own identity check, device posture check, policy decision and short-lived token.
 
-No LangGraph: the PRD has no approval workflow, and the policy gate lives in the gateway.
+No LangGraph: the design has no approval workflow, and the policy gate lives in the gateway.
 """
 
 from __future__ import annotations

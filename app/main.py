@@ -26,8 +26,7 @@ app = FastAPI(
     title="Zero Trust Access for an Internal Agent (ch31)",
     version="0.1.0",
     description="An internal agent whose every tool call passes identity, device posture and policy checks, "
-                "with a short-lived token per call and an audit record per decision. "
-                "PRD: PRD-CH31-ZERO-TRUST-AGENT-ACCESS.",
+                "with a short-lived token per call and an audit record per decision.",
 )
 
 

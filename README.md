@@ -5,10 +5,112 @@ Nothing is trusted from an earlier call: there are no sessions and no standing c
 agent. Each call gets a policy decision, and the token it receives is valid for one tool and one
 resource, once.
 
-PRD: [PRD-CH31-ZERO-TRUST-AGENT-ACCESS](../../../PRDs/PRD-CH31-ZERO-TRUST-AGENT-ACCESS.md)
-
 All employees, devices and resources are synthetic. Demo passwords are local-only values for the
 compose stack, not credentials.
+
+## Architecture and flow diagrams
+
+### Architecture
+
+Full description: [docs/architecture.md](docs/architecture.md)
+
+```mermaid
+flowchart LR
+    CL["Caller with Bearer assertion and X-Device-Id"] --> API["FastAPI app (app/main.py)"]
+    MC["MCP client"] --> MCP["FastMCP server (app/mcp_server.py)"]
+    API --> AG["ZeroTrustAgent (app/agent.py)"]
+    MCP --> AG
+    API --> GW["Gateway: invoke_tool and evaluate (app/tools.py)"]
+    MCP --> GW
+    AG -->|"call_tool bound to one request"| GW
+    AG --> IM["IntentModel (app/llm.py)"]
+    IM -.-> BM["BedrockModel, optional Amazon Bedrock"]
+    GW --> IDP["Identity check: IdP stand-in, HMAC assertion, 15 minutes"]
+    GW --> DV["Device posture: Verified Access stand-in"]
+    GW --> PE["PolicyEngine: Verified Permissions stand-in, deny by default"]
+    GW --> STK["Scoped token: STS stand-in, one tool and one resource"]
+    GW --> TOOLS["Tools: ledger.summary, report.read, report.export"]
+    GW --> AUD["Audit records: CloudTrail stand-in"]
+    GW --> ST["Store (app/store.py)"]
+    ST --> PG[("PostgreSQL records: employee, device, resource, policy, audit, token_use, export")]
+```
+
+### Request flow
+
+Full description: [docs/request-flow.md](docs/request-flow.md)
+
+```mermaid
+sequenceDiagram
+    participant C as Employee
+    participant API as FastAPI (app/main.py)
+    participant GW as Gateway (app/tools.py)
+    participant PE as PolicyEngine (app/tools.py)
+    participant ST as Store (app/store.py)
+    C->>API: POST /v1/tools/ledger.summary with Bearer assertion, X-Device-Id, resource, purpose
+    API->>GW: invoke_tool(assertion, device_id, tool, resource, purpose)
+    GW->>GW: verify_assertion (identity)
+    GW->>ST: check_posture on the device record
+    GW->>PE: decide(groups, tool, resource, purpose)
+    GW->>ST: record_decision with outcome allow or deny
+    alt denied, or engine unreachable
+        GW-->>API: AccessDenied
+        API-->>C: 403 access_denied
+    else allowed
+        GW->>GW: issue_scoped_token (one tool, one resource, 120 seconds)
+        GW->>ST: consume_scoped_token (token_use, replay refused)
+        GW->>ST: run ledger.summary on the resource
+        GW->>ST: record_decision with outcome executed
+        GW-->>API: result and decision
+        API-->>C: 200 ToolOut JSON
+    end
+```
+
+### Agentic flow
+
+Full description: [docs/agentic-flow.md](docs/agentic-flow.md)
+
+```mermaid
+stateDiagram-v2
+    [*] --> Classified: classify request with IntentModel
+    Classified --> WriteRefused: intent export_report
+    Classified --> NoTool: no read tool for intent
+    Classified --> GatewayCall: read intent, call_tool
+    GatewayCall --> Denied: AccessDenied from gateway
+    GatewayCall --> Summarised: gateway allowed, tool ran
+    WriteRefused --> [*]
+    NoTool --> [*]
+    Denied --> [*]
+    Summarised --> [*]
+```
+
+### MCP and agent invocations
+
+Full description: [docs/mcp-agent-invocations.md](docs/mcp-agent-invocations.md)
+
+```mermaid
+sequenceDiagram
+    participant C as MCP client
+    participant M as FastMCP (app/mcp_server.py)
+    participant GW as Gateway (app/tools.py)
+    participant PE as PolicyEngine (app/tools.py)
+    participant AG as ZeroTrustAgent (app/agent.py)
+    C->>M: tool access.check(assertion, device_id, tool, resource, purpose)
+    M->>GW: evaluate(store, engine, settings, ...)
+    GW->>GW: verify_assertion and check_posture
+    GW->>PE: decide(groups, tool, resource, purpose)
+    GW-->>M: Decision, audited, nothing runs
+    M-->>C: allow or deny with policy id and reason
+    C->>M: tool tool.invoke(assertion, device_id, tool, resource, purpose)
+    M->>GW: invoke_tool(...)
+    GW-->>M: result and decision, or AccessDenied
+    M-->>C: tool output
+    C->>M: tool agent.ask(assertion, device_id, message, resource, purpose)
+    M->>AG: handle(call_tool, message, resource, purpose)
+    AG->>GW: call_tool(tool, resource, purpose) bound to this assertion and device
+    GW-->>AG: gateway output, or AccessDenied
+    AG-->>M: Reply with answer, executed flag and trace
+    M-->>C: agent reply
+```
 
 ## Architecture
 
@@ -44,7 +146,7 @@ caller --Bearer assertion + X-Device-Id + purpose--> FastAPI (app/main.py) / Fas
 - **Posture check-in.** Devices must check in again every 300 seconds, or they count as having no posture.
   Security engineers post check-ins to `POST /v1/devices/{device_id}/posture`.
 
-LangGraph is not used. The PRD has no approval workflow, and the policy gate lives in the gateway.
+LangGraph is not used. The design has no approval workflow, and the policy gate lives in the gateway.
 
 ## Endpoints
 
@@ -109,10 +211,10 @@ Result on the final code: **56 passed**, **97% line coverage** of `app/`. The ex
 
 Test files: `test_tools.py` (identity, posture, policy, tokens, audit, gateway), `test_agent.py` (agent
 decision paths and the no-credential rule), `test_api.py` (status codes, envelope, posture check-in,
-outage switch, OpenAPI), `test_mcp.py` (tool list and calls), `test_acceptance.py` (PRD acceptance
+outage switch, OpenAPI), `test_mcp.py` (tool list and calls), `test_acceptance.py` (acceptance
 criteria, named after the criterion).
 
-PRD acceptance criteria covered offline:
+Acceptance criteria covered offline:
 - `test_a_call_with_no_valid_device_posture_is_denied` (four posture cases)
 - `test_policy_engine_outage_results_in_denial_not_allow`
 - `test_no_long_lived_credential_exists_in_the_agent_runtime`
@@ -151,5 +253,5 @@ Not called by the unit tests, and not verified on AWS:
 - **Live policy engine outage**: simulated with a switch (`POST /v1/admin/policy-engine`), not a real network failure.
 - **Bounded timeouts and retries** against a real engine: not implemented, because the engine is local.
 - **Load**: no load test. The 300-second posture window and 120-second token TTL were checked with a fake clock only.
-- **PRD Week 2 items**: infrastructure as code, dashboards, runbook, and running the acceptance tests in an AWS account. Not done.
+- **Follow-up items**: infrastructure as code, dashboards, runbook, and running the acceptance tests in an AWS account. Not done.
 - Production readiness is not claimed.
