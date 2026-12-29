@@ -1,0 +1,24 @@
+# Local stack: the API plus PostgreSQL 16 with pgvector.
+# Run: docker compose up --build   then open http://localhost:19031/docs
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: zta
+      POSTGRES_PASSWORD: zta-local
+      POSTGRES_DB: zta
+    ports: ["25031:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zta -d zta"]
+      interval: 3s
+      retries: 20
+
+  api:
+    build: .
+    environment:
+      ZTA_DATABASE_URL: postgresql://zta:zta-local@postgres:5432/zta
+      ZTA_MODEL_PROVIDER: offline
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports: ["19031:8000"]
